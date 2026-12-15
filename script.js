@@ -44,18 +44,25 @@
   }
 
   // ===== コピー・ダウンロード =====
+  let copyRequest = 0;
   function copy(text, statusId, okItem = { key: 'copy.ok', level: 'ok' }) {
+    const request = ++copyRequest;
+    const panel = statusState[statusId];
+    const finish = (item) => {
+      // 内容が変わったパネルや、別の操作に移った後には通知を足さない。
+      if (request === copyRequest && panel === statusState[statusId]) note(statusId, item);
+    };
     if (!text) {
       note(statusId, { key: 'copy.empty', level: 'warn' });
       return;
     }
-    const fail = () => note(statusId, { key: 'copy.fail', level: 'warn' });
+    const fail = () => finish({ key: 'copy.fail', level: 'warn' });
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
         fail();
         return;
       }
-      navigator.clipboard.writeText(text).then(() => note(statusId, okItem), fail);
+      navigator.clipboard.writeText(text).then(() => finish(okItem), fail);
     } catch {
       fail();
     }
@@ -78,6 +85,7 @@
   const TABS = ['encode', 'decode', 'embed', 'extract', 'solve', 'biform', 'table'];
   const RICH = ['bold', 'italic', 'font'];
   function selectTab(name, focus = false) {
+    copyRequest++;
     for (const k of TABS) {
       const on = k === name;
       const tab = $(`tab-${k}`);
@@ -334,12 +342,17 @@
     renderRoutes(m.bits);
     const r = C.embed(cover, m.bits, method, { fillRest: $('embed-fill').checked });
     if (!r.ok) return off({ key: r.error === 'short' ? 'embed.short' : 'embed.noBits', vars: { need: r.need, supply: r.supply }, level: 'warn' }, m.items);
-    lastEmbed = { ...r, variant: $('embed-variant').value };
+    // 書式を付けて長くなった場合は、抽出欄に入らない結果で手元の文を上書きしない。
+    const transfer = rich ? r.html : r.text;
+    const overLimit = tooLong(transfer);
+    lastEmbed = { ...r, transfer: overLimit ? null : transfer, variant: $('embed-variant').value };
     renderPreview(r);
     $('btn-embed-copy-text').disabled = rich;
-    for (const id of ['btn-embed-copy-html', 'btn-embed-download', 'btn-embed-to-extract']) $(id).disabled = false;
+    $('btn-embed-copy-html').disabled = $('btn-embed-download').disabled = false;
+    $('btn-embed-to-extract').disabled = overLimit;
     const items = [{ key: 'embed.stat', vars: { need: r.need, supply: r.supply }, level: 'ok' }, ...m.items];
     if (rich) items.push({ key: 'embed.textLost' });
+    if (overLimit) items.push({ key: 'embed.transferLong', vars: { max: C.MAX_INPUT }, level: 'warn' });
     show('embed-status', items);
   }
 
@@ -458,7 +471,9 @@
       btn.addEventListener('click', () => {
         labMarks[tk.index] = !labMarks[tk.index];
         btn.setAttribute('aria-pressed', String(labMarks[tk.index]));
-        btn.classList.remove('lab-wrong');
+        if (labChecked) {
+          for (const letter of $('lab-letters').children) letter.classList.remove('lab-wrong');
+        }
         labChecked = false;
         updateLab();
       });
@@ -489,7 +504,7 @@
     $('table-grid').replaceChildren(...cells);
     const unused = C.unusedCodes(variant).map((c) => C.formatBits(inv ? C.invertBits(c) : c, symbols));
     $('table-unused').textContent = t('table.unused', { variant: t(`variant.${variant}`), codes: range(unused) });
-    if (!statusState['table-status']) show('table-status', []);
+    show('table-status', []);
   }
 
   const renderAll = () => {
@@ -525,9 +540,8 @@
     if (lastEmbed) download('bacon-embed.html', C.htmlDocument(lastEmbed.html, { lang: I.lang }), 'text/html;charset=utf-8');
   });
   $('btn-embed-to-extract').addEventListener('click', () => {
-    if (!lastEmbed) return;
-    const rich = RICH.includes(lastEmbed.method);
-    $('extract-in').value = rich ? lastEmbed.html : lastEmbed.text;
+    if (!lastEmbed || lastEmbed.transfer === null) return;
+    $('extract-in').value = lastEmbed.transfer;
     $('extract-method').value = lastEmbed.method;
     if ($('embed-kind').value === 'text') $('extract-variant').value = lastEmbed.variant;
     selectTab('extract', true);

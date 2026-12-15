@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { read, load } from './load.js';
 
 const html = read('index.html');
@@ -138,7 +139,7 @@ test('ダウンロードは、テキストを text/plain、埋め込みを text/
 
 test('コピーは失敗を知らせる（then の第2引数と catch）', () => {
   const src = read('script.js');
-  assert.match(src, /navigator\.clipboard\.writeText\(text\)\.then\(\(\) => note\(statusId, okItem\), fail\)/);
+  assert.match(src, /navigator\.clipboard\.writeText\(text\)\.then\(\(\) => finish\(okItem\), fail\)/);
   assert.match(src, /catch \{\s*fail\(\);/);
   assert.equal((src.match(/navigator\.clipboard\.writeText\(/g) || []).length, 1);
 });
@@ -174,5 +175,66 @@ test('見えない文字の例の選択肢は計算部と同じ順。WeirdString
   assert.deepEqual([...sel.matchAll(/value="([^"]+)"/g)].map((m) => m[1]), C.ZW_SAMPLE_IDS);
   const links = [...html.matchAll(/<a id="(zw-wsi|extract-wsi)" [^>]*href="([^"]+)"/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(links, [['extract-wsi', C.WSI_URL], ['zw-wsi', C.WSI_URL]]);
+});
+
+// イベントハンドラーを呼び出し、出力欄とボタンの状態を調べる。
+function screen(clipboard = {}) {
+  const element = () => ({
+    value: '', textContent: '', children: [], parentElement: { addEventListener() {} }, classList: { add() {}, remove() {} },
+    setAttribute() {}, removeAttribute() {}, focus() {}, append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    addEventListener(event, fn) { this[event] = fn; }
+  });
+  const fields = Object.fromEntries([...ids].map((id) => [id, element()]));
+  const get = (id) => fields[id];
+  for (const key of ['enc', 'dec', 'embed', 'extract', 'table']) get(key + '-variant').value = '24';
+  get('embed-method').value = get('extract-method').value = 'case';
+  get('embed-kind').value = 'text';
+  vm.runInNewContext(read('script.js'), {
+    document: { getElementById: get, createElement: element, createTextNode: (s) => s },
+    navigator: { clipboard }, BaconMessages: { t: (key) => key === 'sample.cover' ? 'x'.repeat(25) : key },
+    BaconCore: { ...load('js/bacon-core.js').BaconCore, MAX_INPUT: 100 },
+    BaconI18n: { init() {}, applyStaticText() {} }, BaconTheme: { refresh() {} }
+  });
+  return get;
+}
+
+test('古いコピーの応答で編集後や新しいコピーの通知を変えない', async () => {
+  const pending = [];
+  const get = screen({ writeText: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  const messages = () => get('enc-status').children.map((e) => e.textContent).join(' ');
+  get('btn-enc-copy').click();
+  get('enc-plain').value = 'ABC?';
+  get('enc-plain').input();
+  pending[0].resolve();
+  await Promise.resolve();
+  assert.doesNotMatch(messages(), /copy\.ok/);
+  get('btn-enc-copy').click();
+  get('btn-enc-copy').click();
+  pending[2].resolve();
+  pending[1].reject();
+  await Promise.resolve();
+  assert.match(messages(), /encode\.dropped copy\.ok/);
+  get('btn-enc-copy').click();
+  pending[3].reject();
+  await Promise.resolve();
+  assert.match(messages(), /encode\.dropped copy\.fail/);
+});
+
+test('生成後に上限を超えたHTMLは抽出タブへ転送せず、元の入力と保存の手段を残す', () => {
+  const get = screen();
+  get('extract-in').value = 'keep';
+  const send = get('btn-embed-to-extract');
+  get('embed-method').value = 'font';
+  get('embed-method').change();
+  assert.equal(send.disabled, true);
+  assert.equal(get('btn-embed-download').disabled, false);
+  send.click();
+  assert.equal(get('extract-in').value, 'keep');
+  get('embed-method').value = 'case';
+  get('embed-method').change();
+  assert.equal(send.disabled, false);
+  send.click();
+  assert.notEqual(get('extract-in').value, 'keep');
 });
 
